@@ -26,15 +26,42 @@ func (s *Server) handleTimingsList(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, map[string]any{"averages": avgs, "total": len(avgs)})
 		return
 	}
+	s.renderTimingsList(w, avgs)
+}
 
+// handleTimingsReset clears one model's Live Performance samples (the Reset
+// button on its row or pending line) and answers with the updated table.
+func (s *Server) handleTimingsReset(w http.ResponseWriter, r *http.Request) {
+	model := r.FormValue("model")
+	if model == "" {
+		http.Error(w, "model is required", http.StatusBadRequest)
+		return
+	}
+	s.bench.ClearTimings(model)
+	slog.Info("live performance reset", "model", model)
+	if !isHTMX(r) {
+		respondJSON(w, map[string]any{"cleared": model})
+		return
+	}
+	s.renderTimingsList(w, s.bench.RunningAverages())
+}
+
+func (s *Server) renderTimingsList(w http.ResponseWriter, avgs []benchmark.RunningAverage) {
 	toRow := func(a benchmark.RunningAverage) dashboardTiming {
-		return dashboardTiming{
+		row := dashboardTiming{
 			ModelID:      a.ModelID,
 			AvgGenTPS:    a.AvgGenTPS,
 			AvgPromptTPS: a.AvgPromptTPS,
 			Count:        a.Count,
 			LastSeen:     a.LastUpdated.Format("Jan 2 15:04"),
 		}
+		if a.CachePromptTokens > 0 {
+			row.HasCache = true
+			row.CachePercent = a.CacheShare * 100
+			row.CacheTitle = fmt.Sprintf("%s cached / %s prompt tokens",
+				formatTokenCount(a.CacheTokens), formatTokenCount(a.CachePromptTokens))
+		}
+		return row
 	}
 
 	view := timingsView{MinSamples: benchmark.MinSamplesForAverage()}
@@ -47,6 +74,19 @@ func (s *Server) handleTimingsList(w http.ResponseWriter, r *http.Request) {
 
 	respondHTML(w)
 	s.renderPartial(w, "timings_list", view)
+}
+
+// formatTokenCount renders a token total compactly for tooltips (e.g. "450",
+// "142.6k", "1.2M").
+func formatTokenCount(n int) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	default:
+		return fmt.Sprintf("%d", n)
+	}
 }
 
 // handleTimingsForModel returns recent timing samples plus the running

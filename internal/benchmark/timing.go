@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"sort"
 	"sync"
 	"time"
 )
@@ -42,6 +43,13 @@ type TimingSample struct {
 	GenTokens     int     `json:"gen_n"`
 	GenSeconds    float64 `json:"gen_s"`
 
+	// CacheTokens is prompt tokens served from the prefix cache, and
+	// CachePromptTokens is the total prompt tokens evaluated against it
+	// (cached plus computed). CachePromptTokens is zero when prefix caching
+	// was off or the engine did not report cache counts.
+	CacheTokens       int `json:"cache_n,omitempty"`
+	CachePromptTokens int `json:"cache_prompt_n,omitempty"`
+
 	PromptTokPerSec float64 `json:"prompt_tps"`
 	GenTokPerSec    float64 `json:"gen_tps"`
 }
@@ -60,7 +68,12 @@ type RunningAverage struct {
 	Count        int       `json:"count"`
 	AvgGenTPS    float64   `json:"avg_gen_tps"`
 	AvgPromptTPS float64   `json:"avg_prompt_tps"`
-	LastUpdated  time.Time `json:"last_updated"`
+	// CacheShare is the fraction of prompt tokens served from the prefix
+	// cache across the recent window (0–1), valid when CachePromptTokens > 0.
+	CacheShare        float64   `json:"cache_share,omitempty"`
+	CacheTokens       int       `json:"cache_tokens,omitempty"`
+	CachePromptTokens int       `json:"cache_prompt_tokens,omitempty"`
+	LastUpdated       time.Time `json:"last_updated"`
 }
 
 // timingStore holds per-model ring buffers and EMA running averages.
@@ -121,6 +134,7 @@ func (s *Store) AddTiming(sample TimingSample) {
 		window = window[len(window)-timingWindow:]
 	}
 	var genTok, genSec, promptTok, promptSec float64
+	var cacheTok, cachePromptTok int
 	for _, w := range window {
 		if w.GenSeconds > 0 {
 			genTok += float64(w.GenTokens)
@@ -132,6 +146,10 @@ func (s *Store) AddTiming(sample TimingSample) {
 			promptTok += float64(w.PromptTokens)
 			promptSec += w.PromptSeconds
 		}
+		if w.CachePromptTokens > 0 {
+			cacheTok += w.CacheTokens
+			cachePromptTok += w.CachePromptTokens
+		}
 	}
 	avg.AvgGenTPS, avg.AvgPromptTPS = 0, 0
 	if genSec > 0 {
@@ -140,6 +158,28 @@ func (s *Store) AddTiming(sample TimingSample) {
 	if promptSec > 0 {
 		avg.AvgPromptTPS = promptTok / promptSec
 	}
+	if cacheTok > cachePromptTok {
+		cacheTok = cachePromptTok
+	}
+	avg.CacheTokens = cacheTok
+	avg.CachePromptTokens = cachePromptTok
+	avg.CacheShare = 0
+	if cachePromptTok > 0 {
+		avg.CacheShare = float64(cacheTok) / float64(cachePromptTok)
+	}
+}
+
+// ClearTimings drops one model's live timing samples and running average, so
+// its Live Performance row starts again from the next finished request. It
+// reports whether the model had any recorded samples.
+func (s *Store) ClearTimings(modelID string) bool {
+	s.timing.mu.Lock()
+	defer s.timing.mu.Unlock()
+	_, okRing := s.timing.ring[modelID]
+	_, okAvg := s.timing.averages[modelID]
+	delete(s.timing.ring, modelID)
+	delete(s.timing.averages, modelID)
+	return okRing || okAvg
 }
 
 // completeRate fills in whichever of seconds and rate a sample left out.
@@ -205,6 +245,7 @@ func (s *Store) PendingAverages() []RunningAverage {
 			out = append(out, *avg)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ModelID < out[j].ModelID })
 	return out
 }
 
@@ -220,5 +261,6 @@ func (s *Store) RunningAverages() []RunningAverage {
 			out = append(out, *avg)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ModelID < out[j].ModelID })
 	return out
 }

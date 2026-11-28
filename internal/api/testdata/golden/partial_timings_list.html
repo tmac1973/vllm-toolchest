@@ -2,20 +2,55 @@
 <table><thead><tr><th>Model</th>
   <th title="Prompt processing: prompt tokens computed, over the time the engine spent in prefill. Tokens served from the prefix cache are not counted.">PP</th>
   <th title="Token generation: tokens generated, over the time the engine spent decoding. Prefill and queueing are not in it.">TG</th>
-  <th>Requests</th><th>Last seen</th></tr></thead><tbody>
+  <th title="Share of prompt tokens served from vLLM's prefix cache over recent requests. Later turns of a conversation should be high; low means the prompt changes near the start. A dash means prefix caching is off or not reported.">Cache</th>
+  <th>Requests</th><th>Last seen</th><th></th></tr></thead><tbody>
   <tr>
     <td><small>unsloth/Qwen3.8-27B-FP8</small></td>
     <td>3413 t/s</td>
     <td>102.2 t/s</td>
+    <td style="white-space:nowrap;"><strong title="142.6k cached / 155.0k prompt tokens">92%</strong></td>
     <td>47</td>
     <td><small>Sep 8 10:58</small></td>
+    <td>
+      <form hx-post="/api/benchmarks/timings/reset" hx-target="#timings-summary" hx-swap="innerHTML" style="margin:0;">
+        <input type="hidden" name="model" value="unsloth/Qwen3.8-27B-FP8">
+        <button type="submit" class="outline secondary"
+                style="margin:0; padding:0.1rem 0.5rem; font-size:0.75rem; width:auto;"
+                title="Clears this model's figures. New requests fill them again.">Reset</button>
+      </form>
+    </td>
   </tr>
   <tr>
     <td><small>TheBloke/Mixtral-8x7B-AWQ</small></td>
     <td><span title="Every prompt so far was served from the prefix cache, so no prefill has been timed.">&mdash;</span></td>
     <td>61.4 t/s</td>
+    <td style="white-space:nowrap;"><strong title="48.0k cached / 48.0k prompt tokens">100%</strong></td>
     <td>12</td>
     <td><small>Sep 8 10:41</small></td>
+    <td>
+      <form hx-post="/api/benchmarks/timings/reset" hx-target="#timings-summary" hx-swap="innerHTML" style="margin:0;">
+        <input type="hidden" name="model" value="TheBloke/Mixtral-8x7B-AWQ">
+        <button type="submit" class="outline secondary"
+                style="margin:0; padding:0.1rem 0.5rem; font-size:0.75rem; width:auto;"
+                title="Clears this model's figures. New requests fill them again.">Reset</button>
+      </form>
+    </td>
+  </tr>
+  <tr>
+    <td><small>Qwen/Qwen3-Next-80B-A3B</small></td>
+    <td>1890 t/s</td>
+    <td>88.5 t/s</td>
+    <td style="white-space:nowrap;"><span title="Prefix caching is off or not reported by this engine.">&mdash;</span></td>
+    <td>19</td>
+    <td><small>Sep 8 10:12</small></td>
+    <td>
+      <form hx-post="/api/benchmarks/timings/reset" hx-target="#timings-summary" hx-swap="innerHTML" style="margin:0;">
+        <input type="hidden" name="model" value="Qwen/Qwen3-Next-80B-A3B">
+        <button type="submit" class="outline secondary"
+                style="margin:0; padding:0.1rem 0.5rem; font-size:0.75rem; width:auto;"
+                title="Clears this model's figures. New requests fill them again.">Reset</button>
+      </form>
+    </td>
   </tr>
 </tbody></table>
-<p style="opacity:0.6;"><small>Read from the engine&rsquo;s own per-request timers, so every request counts: streaming or not, through this server&rsquo;s port or straight to vLLM&rsquo;s. Each figure is tokens over the time the engine spent in that phase, across recent requests &mdash; the speed one request sees, not the combined throughput of several at once. These are not the numbers in vLLM&rsquo;s log, which divide by the logging interval and read zero whenever no prompt arrived in it.</small></p>
+<p style="opacity:0.6;"><small>Read from the engine&rsquo;s own per-request timers, so every request counts: streaming or not, through this server&rsquo;s port or straight to vLLM&rsquo;s. Each figure is tokens over the time the engine spent in that phase, across recent requests &mdash; the speed one request sees, not the combined throughput of several at once. Cache is the share of prompt tokens served from the prefix cache (hover for tokens). These are not the numbers in vLLM&rsquo;s log, which divide by the logging interval and read zero whenever no prompt arrived in it.</small></p>

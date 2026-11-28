@@ -72,6 +72,12 @@ type Server struct {
 	archs archRegistry
 	// recommend is the recommendation feed's engine.
 	recommend recommendState
+
+	// liveMetrics holds point-in-time engine gauges scraped by
+	// watchEngineTimings (KV-cache occupancy), keyed by the PID that reported
+	// them.
+	liveMetricsMu sync.RWMutex
+	liveMetrics   liveEngineMetrics
 }
 
 func NewServer(cfg *config.Config) *Server {
@@ -331,6 +337,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/visualize", s.handleVisualizeData)
 			r.Delete("/batch-delete", s.handleBatchDeleteBenchmarks)
 			r.Get("/timings", s.handleTimingsList)
+			r.Post("/timings/reset", s.handleTimingsReset)
 			r.Get("/timings/*", s.handleTimingsForModel)
 			r.Get("/probe-context/form", s.handleProbeForm)
 			r.Post("/probe-context", s.handleStartContextProbe)
@@ -570,6 +577,11 @@ type dashboardTiming struct {
 	// one so far was served from the prefix cache -- which the panel shows
 	// as a dash rather than as a speed of nothing.
 	AvgPromptTPS float64
+	// HasCache is true when prefix caching was active and reported over the
+	// recent window; otherwise the panel shows a dash.
+	HasCache     bool
+	CachePercent float64
+	CacheTitle   string
 	Count        int
 	LastSeen     string
 }

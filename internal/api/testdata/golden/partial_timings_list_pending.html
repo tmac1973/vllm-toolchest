@@ -1,3 +1,11 @@
 
-<p style="opacity:0.6;"><small>Collecting requests for <strong>unsloth/Qwen3.8-27B-FP8</strong> — 6 of 10. An average from fewer is mostly noise.</small></p>
-<p style="opacity:0.6;"><small>Read from the engine&rsquo;s own per-request timers, so every request counts: streaming or not, through this server&rsquo;s port or straight to vLLM&rsquo;s. Each figure is tokens over the time the engine spent in that phase, across recent requests &mdash; the speed one request sees, not the combined throughput of several at once. These are not the numbers in vLLM&rsquo;s log, which divide by the logging interval and read zero whenever no prompt arrived in it.</small></p>
+<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.3rem;">
+  <p style="opacity:0.6;margin:0;"><small>Collecting requests for <strong>unsloth/Qwen3.8-27B-FP8</strong> — 6 of 10. An average from fewer is mostly noise.</small></p>
+  <form hx-post="/api/benchmarks/timings/reset" hx-target="#timings-summary" hx-swap="innerHTML" style="margin:0;flex-shrink:0;">
+    <input type="hidden" name="model" value="unsloth/Qwen3.8-27B-FP8">
+    <button type="submit" class="outline secondary"
+            style="margin:0; padding:0.1rem 0.5rem; font-size:0.75rem; width:auto;"
+            title="Clears this model's collected samples.">Reset</button>
+  </form>
+</div>
+<p style="opacity:0.6;"><small>Read from the engine&rsquo;s own per-request timers, so every request counts: streaming or not, through this server&rsquo;s port or straight to vLLM&rsquo;s. Each figure is tokens over the time the engine spent in that phase, across recent requests &mdash; the speed one request sees, not the combined throughput of several at once. Cache is the share of prompt tokens served from the prefix cache (hover for tokens). These are not the numbers in vLLM&rsquo;s log, which divide by the logging interval and read zero whenever no prompt arrived in it.</small></p>
