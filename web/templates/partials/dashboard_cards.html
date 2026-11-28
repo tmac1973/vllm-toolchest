@@ -58,6 +58,12 @@
   {{- if .Uptime}}
   <p>Uptime: {{.Uptime}} (PID: {{.PID}})</p>
   {{- end}}
+  {{- if .HasKVCache}}
+  <div style="margin-top:0.25rem;" title="Share of vLLM's pre-allocated KV-cache block pool currently occupied by active sequences.">
+    <div style="display:flex;justify-content:space-between;"><span>KV cache</span><span>{{.KVCachePercent}}%</span></div>
+    <progress value="{{.KVCachePercent}}" max="100" style="width:100%;height:6px;margin:0;"></progress>
+  </div>
+  {{- end}}
   {{- if .Error}}
   <p><small><del>{{.Error}}</del></small></p>
   {{- end}}

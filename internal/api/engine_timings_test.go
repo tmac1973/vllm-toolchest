@@ -1,14 +1,17 @@
 package api
 
 import (
+	"encoding/json"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tmac1973/vllm-toolchest/internal/benchmark"
 	"github.com/tmac1973/vllm-toolchest/internal/process"
 	"github.com/tmac1973/vllm-toolchest/internal/testutil"
 )
@@ -32,6 +35,9 @@ vllm:request_prefill_kv_computed_tokens_sum{engine="0",model_name="acme/model"} 
 vllm:prompt_tokens_total{engine="0",model_name="acme/model"} 4150.0
 vllm:generation_tokens_total{engine="0",model_name="acme/model"} 731.0
 vllm:request_queue_time_seconds_sum{engine="0",model_name="acme/model"} 5.9e-05
+vllm:prefix_cache_queries_total{engine="0",model_name="acme/model"} 4150.0
+vllm:prefix_cache_hits_total{engine="0",model_name="acme/model"} 4000.0
+vllm:kv_cache_usage_perc{engine="0",model_name="acme/model"} 0.375
 `
 
 func TestEngineCountersAreReadFromTheMetrics(t *testing.T) {
@@ -48,8 +54,16 @@ func TestEngineCountersAreReadFromTheMetrics(t *testing.T) {
 		// From the histogram observed when a request finishes, not from the
 		// running counter, which is already counting tokens of requests
 		// whose decode time has not been reported yet.
-		genTokens:     500,
-		decodeSeconds: 2.583450863021426,
+		genTokens:             500,
+		decodeSeconds:         2.583450863021426,
+		submittedPromptTokens: 4150,
+		sawComputed:           true,
+		sawSubmitted:          true,
+		prefixCacheQueries:    4150,
+		prefixCacheHits:       4000,
+		sawPrefixCache:        true,
+		kvCacheUsage:          0.375,
+		hasKVCacheUsage:       true,
 	}
 	if c != want {
 		t.Errorf("counters = %+v\n    want   %+v", c, want)
@@ -136,6 +150,7 @@ func TestAPollRecordsWhatTheEngineReports(t *testing.T) {
 	l.Close()
 
 	s := newTestServer(t, "http://"+addr)
+	s.initTemplates()
 	mgr := process.NewManager(s.cfg.VLLMHost, s.cfg.VLLMPort, 0)
 	s.process = mgr
 	watch := &engineTimingWatch{}
@@ -171,12 +186,138 @@ func TestAPollRecordsWhatTheEngineReports(t *testing.T) {
 		t.Fatalf("%d timings recorded, want 1", len(samples))
 	}
 	got := samples[0]
-	if got.Requests != 2 || got.PromptTokens != 150 || got.GenTokens != 500 {
+	if got.Requests != 2 || got.PromptTokens != 150 || got.GenTokens != 500 ||
+		got.CacheTokens != 4000 || got.CachePromptTokens != 4150 {
 		t.Errorf("sample = %+v", got)
 	}
 	// 150 tokens in 0.178 s and 500 in 2.58 s: the engine's own figures,
 	// neither of them diluted by the other phase.
 	if math.Abs(got.PromptTokPerSec-843.9) > 0.5 || math.Abs(got.GenTokPerSec-193.5) > 0.5 {
 		t.Errorf("PP = %.1f t/s, TG = %.1f t/s, want 843.9 and 193.5", got.PromptTokPerSec, got.GenTokPerSec)
+	}
+
+	// The same scrape populated live KV-cache occupancy for the running PID.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/service/status", nil)
+	req.Header.Set("HX-Request", "true")
+	s.handleServiceStatus(rec, req)
+	if body := rec.Body.String(); !strings.Contains(body, "KV cache") || !strings.Contains(body, "38%") {
+		t.Errorf("service_status HTML missing KV cache gauge:\n%s", body)
+	}
+
+	rec = httptest.NewRecorder()
+	s.handleServiceStatus(rec, httptest.NewRequest("GET", "/api/service/status", nil))
+	var statusJSON struct {
+		KVCacheUsage *float64 `json:"kv_cache_usage"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &statusJSON); err != nil {
+		t.Fatal(err)
+	}
+	if statusJSON.KVCacheUsage == nil || math.Abs(*statusJSON.KVCacheUsage-0.375) > 1e-9 {
+		t.Errorf("kv_cache_usage = %v, want 0.375", statusJSON.KVCacheUsage)
+	}
+}
+
+func TestCacheDeltaHandlesAPCStatesAndOlderEngines(t *testing.T) {
+	// Prefix caching disabled: queries stays 0, so nothing is counted (renders a dash).
+	w := &engineTimingWatch{}
+	offSample, ok := w.observe(101, engineCounters{
+		requests: 2, promptTokens: 4000, prefillSeconds: 1, genTokens: 200, decodeSeconds: 2,
+		submittedPromptTokens: 4000, sawComputed: true, sawSubmitted: true,
+		prefixCacheQueries: 0, prefixCacheHits: 0, sawPrefixCache: true,
+	})
+	if !ok || offSample.CachePromptTokens != 0 || offSample.CacheTokens != 0 {
+		t.Errorf("APC off = %+v (ok %v), want zero cache counts", offSample, ok)
+	}
+
+	// Prefix caching enabled with 0% hit rate: queries > 0, so 0/4000 is reported (renders 0%).
+	w = &engineTimingWatch{}
+	zeroHit, ok := w.observe(101, engineCounters{
+		requests: 2, promptTokens: 4000, prefillSeconds: 1, genTokens: 200, decodeSeconds: 2,
+		submittedPromptTokens: 4000, sawComputed: true, sawSubmitted: true,
+		prefixCacheQueries: 4000, prefixCacheHits: 0, sawPrefixCache: true,
+	})
+	if !ok || zeroHit.CacheTokens != 0 || zeroHit.CachePromptTokens != 4000 {
+		t.Errorf("APC on 0%% hit = %+v (ok %v), want 0/4000", zeroHit, ok)
+	}
+
+	// Older engine without prefill_kv_computed_tokens falls back to prefix_cache_{hits,queries}_total.
+	w = &engineTimingWatch{}
+	older, ok := w.observe(101, engineCounters{
+		requests: 2, promptTokens: 4000, prefillSeconds: 1, genTokens: 200, decodeSeconds: 2,
+		submittedPromptTokens: 4000, sawComputed: false, sawSubmitted: true,
+		prefixCacheQueries: 4000, prefixCacheHits: 3200, sawPrefixCache: true,
+	})
+	if !ok || older.CacheTokens != 3200 || older.CachePromptTokens != 4000 {
+		t.Errorf("older engine fallback = %+v (ok %v), want 3200/4000", older, ok)
+	}
+}
+
+func TestLegacyGPUCacheGaugeFallback(t *testing.T) {
+	c, ok := parseEngineCounters(strings.NewReader("vllm:gpu_cache_usage_perc{model_name=\"m\"} 0.64\n"))
+	if ok {
+		t.Error("expected sawTimers=false when only gauge is present")
+	}
+	if !c.hasKVCacheUsage || math.Abs(c.kvCacheUsage-0.64) > 1e-9 {
+		t.Errorf("kvCacheUsage = %v (has %v), want 0.64", c.kvCacheUsage, c.hasKVCacheUsage)
+	}
+}
+
+func TestTimingsResetClearsCompletedAndPendingRows(t *testing.T) {
+	s := newTestServer(t, "http://127.0.0.1:1")
+	s.initTemplates()
+	s.bench.AddTiming(benchmark.TimingSample{
+		ModelID: "acme/qwen", Requests: 12, PromptTokens: 1000, PromptSeconds: 0.5,
+		GenTokens: 600, GenSeconds: 6, CacheTokens: 9000, CachePromptTokens: 10000,
+	})
+	s.bench.AddTiming(benchmark.TimingSample{
+		ModelID: "acme/gemma", Requests: 4, PromptTokens: 400, PromptSeconds: 0.2,
+		GenTokens: 200, GenSeconds: 2,
+	})
+
+	// Both rows render with Cache column and Reset forms.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/benchmarks/timings", nil)
+	req.Header.Set("HX-Request", "true")
+	s.handleTimingsList(rec, req)
+	body := rec.Body.String()
+	for _, want := range []string{
+		`title="9.0k cached / 10.0k prompt tokens">90%</strong>`,
+		`name="model" value="acme/qwen"`,
+		`name="model" value="acme/gemma"`,
+		`hx-post="/api/benchmarks/timings/reset"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("timings_list missing %q:\n%s", want, body)
+		}
+	}
+
+	// Reset the completed row via HTMX; pending row stays.
+	form := url.Values{"model": {"acme/qwen"}}
+	req = httptest.NewRequest("POST", "/api/benchmarks/timings/reset", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	rec = httptest.NewRecorder()
+	s.handleTimingsReset(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "acme/qwen") || !strings.Contains(rec.Body.String(), "acme/gemma") {
+		t.Errorf("reset completed row: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Reset the pending row via HTMX; now empty.
+	form = url.Values{"model": {"acme/gemma"}}
+	req = httptest.NewRequest("POST", "/api/benchmarks/timings/reset", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	rec = httptest.NewRecorder()
+	s.handleTimingsReset(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "No inference traffic captured yet.") {
+		t.Errorf("reset pending row: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Missing model returns 400.
+	rec = httptest.NewRecorder()
+	s.handleTimingsReset(rec, httptest.NewRequest("POST", "/api/benchmarks/timings/reset", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("reset without model = %d, want 400", rec.Code)
 	}
 }

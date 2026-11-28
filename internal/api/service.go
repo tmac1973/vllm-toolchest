@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"time"
 
@@ -18,19 +19,32 @@ const statusEngine = "vllm"
 func (s *Server) handleServiceStatus(w http.ResponseWriter, r *http.Request) {
 	status := s.process.GetStatus()
 
+	var kvUsage *float64
+	if status.State == process.StateRunning {
+		if u, ok := s.liveKVCache(status.PID); ok {
+			kvUsage = &u
+		}
+	}
+
 	if !isHTMX(r) {
 		respondJSON(w, struct {
-			Engine string `json:"engine"`
+			Engine       string   `json:"engine"`
+			KVCacheUsage *float64 `json:"kv_cache_usage,omitempty"`
 			process.Status
-		}{statusEngine, status})
+		}{statusEngine, kvUsage, status})
 		return
 	}
 
-	respondHTML(w)
-	s.renderPartial(w, "service_status", serviceStatusView{
+	view := serviceStatusView{
 		Status:  status,
 		Settled: status.State != process.StateStarting && status.State != process.StateStopping,
-	})
+	}
+	if kvUsage != nil {
+		view.HasKVCache = true
+		view.KVCachePercent = int(math.Round(*kvUsage * 100))
+	}
+	respondHTML(w)
+	s.renderPartial(w, "service_status", view)
 }
 
 // serviceStatusView is the status card's data.
@@ -39,6 +53,10 @@ type serviceStatusView struct {
 	// Settled reports that the process has stopped moving between
 	// states, which is when the leftover start/stop message is cleared.
 	Settled bool
+	// HasKVCache is true once vLLM's kv_cache_usage_perc gauge has been read
+	// for the running process.
+	HasKVCache     bool
+	KVCachePercent int
 }
 
 func (s *Server) handleServiceStart(w http.ResponseWriter, r *http.Request) {

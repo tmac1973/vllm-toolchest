@@ -37,7 +37,7 @@ func TestGoldenPartials(t *testing.T) {
 			partial: "service_status",
 			data: serviceStatusView{Status: process.Status{
 				State: process.StateRunning, ModelID: "unsloth/Qwen3.8-27B-FP8", PID: 4242, Uptime: "13h59m45s",
-			}, Settled: true},
+			}, Settled: true, HasKVCache: true, KVCachePercent: 38},
 		},
 		{
 			name:    "service_status_failed",
@@ -526,10 +526,20 @@ func TestGoldenPartials(t *testing.T) {
 			data: timingsView{
 				MinSamples: 10,
 				Rows: []dashboardTiming{
-					{ModelID: "unsloth/Qwen3.8-27B-FP8", AvgGenTPS: 102.2, AvgPromptTPS: 3412.6, Count: 47, LastSeen: "Sep 8 10:58"},
+					{
+						ModelID: "unsloth/Qwen3.8-27B-FP8", AvgGenTPS: 102.2, AvgPromptTPS: 3412.6,
+						HasCache: true, CachePercent: 92, CacheTitle: "142.6k cached / 155.0k prompt tokens",
+						Count: 47, LastSeen: "Sep 8 10:58",
+					},
 					// Every prompt so far came out of the prefix cache: a
-					// dash, not a prefill speed of zero.
-					{ModelID: "TheBloke/Mixtral-8x7B-AWQ", AvgGenTPS: 61.4, Count: 12, LastSeen: "Sep 8 10:41"},
+					// dash for PP, not a prefill speed of zero, and 100% cache.
+					{
+						ModelID: "TheBloke/Mixtral-8x7B-AWQ", AvgGenTPS: 61.4,
+						HasCache: true, CachePercent: 100, CacheTitle: "48.0k cached / 48.0k prompt tokens",
+						Count: 12, LastSeen: "Sep 8 10:41",
+					},
+					// Prefix caching off or not reported: Cache shows a dash.
+					{ModelID: "Qwen/Qwen3-Next-80B-A3B", AvgGenTPS: 88.5, AvgPromptTPS: 1890, Count: 19, LastSeen: "Sep 8 10:12"},
 				},
 			},
 		},

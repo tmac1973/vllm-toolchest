@@ -193,31 +193,49 @@
   <p><ins>Started an ad-hoc run</ins> <small style="opacity:0.7;">&mdash; <code>{{.}}</code>, under Ad-Hoc Runs below.</small></p>
 </div>{{end}}
 
-{{/* The passive timing table: what real traffic through the proxy measured. */}}
+{{/* The passive timing table: what real traffic through the engine measured. */}}
 {{define "timings_list" -}}
 {{- if .Rows}}
 <table><thead><tr><th>Model</th>
   <th title="Prompt processing: prompt tokens computed, over the time the engine spent in prefill. Tokens served from the prefix cache are not counted.">PP</th>
   <th title="Token generation: tokens generated, over the time the engine spent decoding. Prefill and queueing are not in it.">TG</th>
-  <th>Requests</th><th>Last seen</th></tr></thead><tbody>
+  <th title="Share of prompt tokens served from vLLM's prefix cache over recent requests. Later turns of a conversation should be high; low means the prompt changes near the start. A dash means prefix caching is off or not reported.">Cache</th>
+  <th>Requests</th><th>Last seen</th><th></th></tr></thead><tbody>
 {{- range .Rows}}
   <tr>
     <td><small>{{.ModelID}}</small></td>
     <td>{{if .AvgPromptTPS}}{{printf "%.0f" .AvgPromptTPS}} t/s{{else}}<span title="Every prompt so far was served from the prefix cache, so no prefill has been timed.">&mdash;</span>{{end}}</td>
     <td>{{printf "%.1f" .AvgGenTPS}} t/s</td>
+    <td style="white-space:nowrap;">{{if .HasCache}}<strong title="{{.CacheTitle}}">{{printf "%.0f" .CachePercent}}%</strong>{{else}}<span title="Prefix caching is off or not reported by this engine.">&mdash;</span>{{end}}</td>
     <td>{{.Count}}</td>
     <td><small>{{.LastSeen}}</small></td>
+    <td>
+      <form hx-post="/api/benchmarks/timings/reset" hx-target="#timings-summary" hx-swap="innerHTML" style="margin:0;">
+        <input type="hidden" name="model" value="{{.ModelID}}">
+        <button type="submit" class="outline secondary"
+                style="margin:0; padding:0.1rem 0.5rem; font-size:0.75rem; width:auto;"
+                title="Clears this model's figures. New requests fill them again.">Reset</button>
+      </form>
+    </td>
   </tr>
 {{- end}}
 </tbody></table>
 {{- end}}
 {{- if .Pending}}
 {{- range .Pending}}
-<p style="opacity:0.6;"><small>Collecting requests for <strong>{{.ModelID}}</strong> — {{.Count}} of {{$.MinSamples}}. An average from fewer is mostly noise.</small></p>
+<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.3rem;">
+  <p style="opacity:0.6;margin:0;"><small>Collecting requests for <strong>{{.ModelID}}</strong> — {{.Count}} of {{$.MinSamples}}. An average from fewer is mostly noise.</small></p>
+  <form hx-post="/api/benchmarks/timings/reset" hx-target="#timings-summary" hx-swap="innerHTML" style="margin:0;flex-shrink:0;">
+    <input type="hidden" name="model" value="{{.ModelID}}">
+    <button type="submit" class="outline secondary"
+            style="margin:0; padding:0.1rem 0.5rem; font-size:0.75rem; width:auto;"
+            title="Clears this model's collected samples.">Reset</button>
+  </form>
+</div>
 {{- end}}
 {{- end}}
 {{- if and (not .Rows) (not .Pending)}}
 <p style="opacity:0.6;"><small>No inference traffic captured yet.</small></p>
 {{- end}}
-<p style="opacity:0.6;"><small>Read from the engine&rsquo;s own per-request timers, so every request counts: streaming or not, through this server&rsquo;s port or straight to vLLM&rsquo;s. Each figure is tokens over the time the engine spent in that phase, across recent requests &mdash; the speed one request sees, not the combined throughput of several at once. These are not the numbers in vLLM&rsquo;s log, which divide by the logging interval and read zero whenever no prompt arrived in it.</small></p>
+<p style="opacity:0.6;"><small>Read from the engine&rsquo;s own per-request timers, so every request counts: streaming or not, through this server&rsquo;s port or straight to vLLM&rsquo;s. Each figure is tokens over the time the engine spent in that phase, across recent requests &mdash; the speed one request sees, not the combined throughput of several at once. Cache is the share of prompt tokens served from the prefix cache (hover for tokens). These are not the numbers in vLLM&rsquo;s log, which divide by the logging interval and read zero whenever no prompt arrived in it.</small></p>
 {{- end}}

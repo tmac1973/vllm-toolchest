@@ -219,3 +219,59 @@ func TestPendingAveragesIgnoresModelsWithNoSamples(t *testing.T) {
 		t.Errorf("pending = %d, want 0 — neither sample was recorded", got)
 	}
 }
+
+func TestCacheShareWeightedAcrossWindow(t *testing.T) {
+	s := newTimingStoreForTest(t)
+	// First turn misses (0/1000); next two turns reuse the prefix (1000/1100 and 1100/1150);
+	// a fourth sample has no cache report and is left out of the ratio.
+	s.AddTiming(TimingSample{ModelID: "m", Requests: 3, GenTokens: 30, GenSeconds: 1, CacheTokens: 0, CachePromptTokens: 1000})
+	s.AddTiming(TimingSample{ModelID: "m", Requests: 3, GenTokens: 30, GenSeconds: 1, CacheTokens: 1000, CachePromptTokens: 1100})
+	s.AddTiming(TimingSample{ModelID: "m", Requests: 3, GenTokens: 30, GenSeconds: 1, CacheTokens: 1100, CachePromptTokens: 1150})
+	s.AddTiming(TimingSample{ModelID: "m", Requests: 2, GenTokens: 20, GenSeconds: 1})
+
+	avg, ok := s.RunningAverage("m")
+	if !ok {
+		t.Fatal("expected running average above threshold")
+	}
+	wantShare := 2100.0 / 3250.0
+	if avg.CacheTokens != 2100 || avg.CachePromptTokens != 3250 || math.Abs(avg.CacheShare-wantShare) > 1e-9 {
+		t.Errorf("cache = %d/%d (%.4f), want 2100/3250 (%.4f)",
+			avg.CacheTokens, avg.CachePromptTokens, avg.CacheShare, wantShare)
+	}
+
+	// A model whose engine never reported cache counts has zero CachePromptTokens.
+	s.AddTiming(TimingSample{ModelID: "no-apc", Requests: 12, GenTokens: 100, GenSeconds: 2})
+	noAPC, ok := s.RunningAverage("no-apc")
+	if !ok || noAPC.CachePromptTokens != 0 || noAPC.CacheShare != 0 {
+		t.Errorf("no-apc = %+v (ok %v), want zero cache counts", noAPC, ok)
+	}
+}
+
+func TestClearTimingsClearsOneModel(t *testing.T) {
+	s := newTimingStoreForTest(t)
+	s.AddTiming(TimingSample{ModelID: "a", Requests: 12, GenTokens: 120, GenSeconds: 2})
+	s.AddTiming(TimingSample{ModelID: "b", Requests: 12, GenTokens: 120, GenSeconds: 2})
+	s.AddTiming(TimingSample{ModelID: "pending", Requests: 3, GenTokens: 30, GenSeconds: 1})
+
+	if !s.ClearTimings("a") || s.ClearTimings("a") {
+		t.Error("ClearTimings(a) should return true once, then false")
+	}
+	if !s.ClearTimings("pending") {
+		t.Error("ClearTimings(pending) should clear pending models too")
+	}
+	if got := s.RunningAverages(); len(got) != 1 || got[0].ModelID != "b" {
+		t.Errorf("running after clear = %+v, want only b", got)
+	}
+	if got := s.PendingAverages(); len(got) != 0 {
+		t.Errorf("pending after clear = %+v, want empty", got)
+	}
+	if got := s.RecentTimings("a", 10); len(got) != 0 {
+		t.Errorf("recent samples for cleared model = %d, want 0", len(got))
+	}
+
+	// New samples start the row again.
+	s.AddTiming(TimingSample{ModelID: "a", Requests: 10, GenTokens: 100, GenSeconds: 1})
+	if got := s.RunningAverages(); len(got) != 2 {
+		t.Errorf("running after new traffic = %d, want 2", len(got))
+	}
+}
