@@ -165,10 +165,10 @@ func NewManager(vllmHost string, vllmPort int, startupTimeout time.Duration) *Ma
 		// Each check is one cheap GET, but there is no hurry either: a dead
 		// engine is also caught off the log as it says so.
 		livenessInterval: 10 * time.Second,
-		stopGrace:      30 * time.Second,
-		killWait:       10 * time.Second,
-		portWait:       5 * time.Second,
-		log:            broadcast.NewLog(5000, 64),
+		stopGrace:        30 * time.Second,
+		killWait:         10 * time.Second,
+		portWait:         5 * time.Second,
+		log:              broadcast.NewLog(5000, 64),
 	}
 }
 
