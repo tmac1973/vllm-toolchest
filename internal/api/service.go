@@ -286,7 +286,7 @@ func (s *Server) watchForMeasurement(modelID string) {
 			case st.State == process.StateRunning:
 				s.recordMeasurement(modelID)
 				return
-			case st.State == process.StateError, st.State == process.StateStopped:
+			case st.State == process.StateError, st.State == process.StateStopped, st.State == process.StateFailed:
 				return
 			}
 
@@ -386,8 +386,7 @@ func (s *Server) AutoStart() {
 // the manager's stop grace plus its kill wait. The container's stop timeout
 // has to leave room for that.
 func (s *Server) Shutdown() {
-	st := s.process.GetStatus().State
-	if st != process.StateRunning && st != process.StateStarting {
+	if !s.process.GetStatus().State.Live() {
 		return
 	}
 	slog.Info("stopping vLLM for shutdown", "model", s.process.GetStatus().ModelID)

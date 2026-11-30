@@ -29,12 +29,20 @@ const (
 	StateRunning  State = "running"
 	StateStopping State = "stopping"
 	StateError    State = "error"
+	// StateFailed is an engine that came up and then died while its API
+	// server stayed alive. vLLM's EngineCore is a separate process: when it
+	// dies -- a GPU memory fault in the middle of a decode step, say -- the
+	// APIServer keeps its port open and answers every request with a 500.
+	// Nothing exits, so without this the status said "running" until someone
+	// stopped it by hand. The process still holds the GPUs, so it is live:
+	// Stop takes it, and Start refuses to launch on top of it.
+	StateFailed State = "failed"
 )
 
 // Live reports a state in which an engine process exists and owns the GPUs:
-// starting or running.
+// starting, running, or failed with its process still up.
 func (s State) Live() bool {
-	return s == StateRunning || s == StateStarting
+	return s == StateRunning || s == StateStarting || s == StateFailed
 }
 
 type Status struct {
@@ -110,9 +118,11 @@ type Manager struct {
 	// overdue and startFailed describe a start still in progress; see Status.
 	overdue     bool
 	startFailed bool
-	// pollInterval is how often /health is checked. A field so tests do not
-	// wait two seconds per state transition; nothing else sets it.
-	pollInterval time.Duration
+	// pollInterval is how often /health is checked during a start, and
+	// livenessInterval how often once the engine is running. Fields so tests
+	// do not wait seconds per state transition; nothing else sets them.
+	pollInterval     time.Duration
+	livenessInterval time.Duration
 	// stopGrace is how long the server has to exit on SIGTERM, killWait how
 	// long the group then has to go after SIGKILL, and portWait how long a
 	// freshly reaped server's port gets to be released. Fields for the same
@@ -152,10 +162,13 @@ func NewManager(vllmHost string, vllmPort int, startupTimeout time.Duration) *Ma
 		launcher:       DefaultLauncher,
 		startupTimeout: startupTimeout,
 		pollInterval:   2 * time.Second,
-		stopGrace:      30 * time.Second,
-		killWait:       10 * time.Second,
-		portWait:       5 * time.Second,
-		log:            broadcast.NewLog(5000, 64),
+		// Each check is one cheap GET, but there is no hurry either: a dead
+		// engine is also caught off the log as it says so.
+		livenessInterval: 10 * time.Second,
+		stopGrace:        30 * time.Second,
+		killWait:         10 * time.Second,
+		portWait:         5 * time.Second,
+		log:              broadcast.NewLog(5000, 64),
 	}
 }
 
@@ -180,7 +193,7 @@ func (m *Manager) GetStatus() Status {
 		PID:     m.pid,
 		Args:    append([]string(nil), m.args...),
 	}
-	if m.state == StateRunning || m.state == StateStarting {
+	if m.state.Live() {
 		s.StartedAt = m.startedAt
 		s.Uptime = time.Since(m.startedAt).Truncate(time.Second).String()
 	}
@@ -193,6 +206,9 @@ func (m *Manager) GetStatus() Status {
 			s.Overdue = true
 			s.Notice = fmt.Sprintf("Still starting after %s, past the startup timeout. Nothing has failed; the log shows progress.", m.startupTimeout)
 		}
+	}
+	if m.state == StateFailed {
+		s.Notice = "The engine core died after it started. The API server is still up, but every request to it fails. See the log; Stop or Restart clears it."
 	}
 	if m.lastError != "" {
 		s.Error = m.lastError
@@ -317,8 +333,13 @@ func (m *Manager) Start(modelID, modelPath string, args []string, env []string) 
 		streams.Wait()
 	})
 
-	// Poll for readiness
-	go m.waitForReady(run)
+	// Poll for readiness, then keep watching: the engine core can die while
+	// the process we started lives on.
+	go func() {
+		if m.waitForReady(run) {
+			m.watchHealth(run)
+		}
+	}()
 
 	return nil
 }
@@ -371,7 +392,7 @@ func (m *Manager) Stop() error {
 	state := m.state
 	pgid := m.pid
 	cancel := m.cancelFunc
-	if state != StateRunning && state != StateStarting {
+	if !state.Live() {
 		if state == StateStopping || !groupAlive(pgid) {
 			m.mu.Unlock()
 			return fmt.Errorf("vLLM is not running (state: %s)", state)
@@ -465,6 +486,9 @@ func (m *Manager) streamOutput(r io.ReadCloser, run int) {
 				m.startFailed = true
 			}
 			m.mu.Unlock()
+		}
+		if reason, dead := advice.EngineDead(line); dead {
+			m.markFailed(run, reason)
 		}
 	}
 	// The scanner stops on a line over its limit. Keep draining regardless:
@@ -621,12 +645,81 @@ func (m *Manager) waitForExit(cmd *exec.Cmd, cancel context.CancelFunc, run int,
 		return
 	}
 
+	// An engine that had already died is an error however the process
+	// exits, and the reason it died says more than the exit status does.
+	if m.state == StateFailed {
+		m.state = StateError
+		slog.Error("vLLM process exited after its engine core died", "error", err)
+		return
+	}
+
 	if err != nil {
 		m.state = StateError
 		m.lastError = err.Error()
 		slog.Error("vLLM process exited", "error", err)
 	} else {
 		m.state = StateStopped
+	}
+}
+
+// markFailed records that the running engine core of this run has died. Only
+// a running engine can fail this way: a start that dies has its own report,
+// and the first reason seen is kept because it is the closest to the cause.
+func (m *Manager) markFailed(run int, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.run != run || m.state != StateRunning {
+		return
+	}
+	m.state = StateFailed
+	m.lastError = reason
+	slog.Error("vLLM engine core died; the API server is still up", "model", m.modelID, "reason", reason)
+}
+
+// livenessFailures is how many health checks in a row must say the engine is
+// down before it is marked failed. One 503 is already conclusive from vLLM,
+// which never recovers a dead engine, but a single odd answer is not worth
+// telling the operator about.
+const livenessFailures = 2
+
+// watchHealth polls /health while the engine is running, and marks the run
+// failed once vLLM says its engine is dead.
+//
+// vLLM's /health calls the engine client's check_health and answers 503 on
+// EngineDeadError, so it turns as soon as the EngineCore is gone, while the
+// API server's own process -- the one we started -- is still alive. A request
+// that gets no answer at all is not counted: that is a server going away, and
+// waitForExit reports it.
+func (m *Manager) watchHealth(run int) {
+	healthURL := fmt.Sprintf("http://%s:%d/health", m.vllmHost, m.vllmPort)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	ticker := time.NewTicker(m.livenessInterval)
+	defer ticker.Stop()
+
+	failures := 0
+	for range ticker.C {
+		m.mu.RLock()
+		state, current := m.state, m.run == run
+		m.mu.RUnlock()
+		if !current || state != StateRunning {
+			return
+		}
+
+		resp, err := client.Get(healthURL)
+		if err != nil {
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			failures = 0
+			continue
+		}
+		failures++
+		if failures >= livenessFailures {
+			m.markFailed(run, fmt.Sprintf("vLLM /health returned %d: the engine core is not serving", resp.StatusCode))
+			return
+		}
 	}
 }
 
@@ -651,7 +744,9 @@ func (m *Manager) waitForExit(cmd *exec.Cmd, cancel context.CancelFunc, run int,
 // The health GET carries its own timeout. With http.Get's default of none, a
 // request issued just before the deadline could hang past it, and the loop
 // would sit in that call rather than ever polling again.
-func (m *Manager) waitForReady(run int) {
+//
+// It reports whether the run came up, so the caller knows to go on watching it.
+func (m *Manager) waitForReady(run int) bool {
 	healthURL := fmt.Sprintf("http://%s:%d/health", m.vllmHost, m.vllmPort)
 	client := &http.Client{Timeout: 5 * time.Second}
 
@@ -680,7 +775,7 @@ func (m *Manager) waitForReady(run int) {
 			// saw it come up. Nor is there once another run has replaced this
 			// one; its own watcher is polling.
 			if !current || state != StateStarting {
-				return
+				return current && state == StateRunning
 			}
 
 			resp, err := client.Get(healthURL)
@@ -693,6 +788,7 @@ func (m *Manager) waitForReady(run int) {
 			}
 
 			m.mu.Lock()
+			up := m.run == run && (m.state == StateStarting || m.state == StateRunning)
 			if m.run == run && m.state == StateStarting {
 				if m.overdue {
 					slog.Info("vLLM came up after the startup timeout",
@@ -704,7 +800,7 @@ func (m *Manager) waitForReady(run int) {
 				m.lastError = ""
 			}
 			m.mu.Unlock()
-			return
+			return up
 		}
 	}
 }

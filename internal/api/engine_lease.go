@@ -172,7 +172,7 @@ func (s *Server) giveBack(prev string, progress func(string)) string {
 	defer cancel()
 
 	switch s.process.GetStatus().State {
-	case process.StateRunning, process.StateStarting:
+	case process.StateRunning, process.StateStarting, process.StateFailed:
 		progress("Stopping the helper model")
 		if err := s.stopEngine(); err != nil {
 			if prev != "" {
@@ -229,7 +229,7 @@ func (s *Server) waitRunning(ctx context.Context, limit time.Duration) error {
 		switch {
 		case st.State == process.StateRunning:
 			return nil
-		case st.State == process.StateError, st.State == process.StateStopped:
+		case st.State == process.StateError, st.State == process.StateStopped, st.State == process.StateFailed:
 			return fmt.Errorf("the helper model did not start: %s", orUnknown(st.Error))
 		case st.StartFailed:
 			return errors.New("the helper model did not start: the engine reported it could not initialise")

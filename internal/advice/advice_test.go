@@ -610,3 +610,32 @@ func TestObserveReadsTheBudgetFromARefusal(t *testing.T) {
 		t.Errorf("device/budget = %v/%v GiB, want 31.86/30.9", m.DeviceGB, m.BudgetGB)
 	}
 }
+
+func TestEngineDead(t *testing.T) {
+	cases := []struct {
+		line       string
+		wantReason string // prefix; "" means not a death
+	}{
+		{"(EngineCore_DP0 pid=812) :0:rocdevice.cpp :3020: Callback: Queue 0x7f aborting with error : HSA_STATUS_ERROR_MEMORY_FAULT: Agent attempted to access an inaccessible address.", "GPU memory fault: "},
+		{"Memory access fault by GPU node-2 (Agent handle: 0x1) on address 0x7f. Reason: Unknown.", "GPU memory fault: "},
+		{"(EngineCore_DP0 pid=812) ERROR 11-29 14:02:11 [core.py:1351] EngineCore encountered a fatal error.", "the engine core hit a fatal error: "},
+		{"(APIServer pid=640) vllm.v1.engine.exceptions.EngineDeadError: EngineCore encountered an issue. See stack trace (above) for the root cause.", "the engine core died: "},
+		{"(APIServer pid=640) INFO: Application startup complete.", ""},
+		{"(APIServer pid=640) RuntimeError: Engine core initialization failed. See root cause above.", ""},
+	}
+	for _, c := range cases {
+		reason, dead := EngineDead(c.line)
+		if dead != (c.wantReason != "") {
+			t.Errorf("EngineDead(%q) = %v, want %v", c.line, dead, c.wantReason != "")
+			continue
+		}
+		if dead && !strings.HasPrefix(reason, c.wantReason) {
+			t.Errorf("EngineDead(%q) reason = %q, want prefix %q", c.line, reason, c.wantReason)
+		}
+	}
+
+	long := "EngineDeadError " + strings.Repeat("x", 1000)
+	if reason, _ := EngineDead(long); len(reason) > engineDeadLineMax+50 {
+		t.Errorf("reason is %d bytes long; the line should be cut", len(reason))
+	}
+}
