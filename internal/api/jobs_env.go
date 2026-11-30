@@ -117,6 +117,8 @@ func (e *jobEnv) EnsureModelLoaded(ctx context.Context, modelID string, cfg benc
 			return nil
 		case process.StateError:
 			return fmt.Errorf("vLLM entered error state: %s", st.Error)
+		case process.StateFailed:
+			return fmt.Errorf("vLLM's engine core died after it started: %s", st.Error)
 		case process.StateStopped:
 			return errors.New("vLLM stopped before becoming ready")
 		case process.StateStarting:

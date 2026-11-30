@@ -189,6 +189,40 @@ func StartFailed(line string) bool {
 	return strings.Contains(line, "Engine core initialization failed")
 }
 
+// engineDeadMarks are what vLLM prints when its EngineCore dies under a
+// running server, most specific first. A GPU fault comes before the Python
+// errors it causes, so when it is printed it is the first of them seen, and
+// the first is the reason kept.
+var engineDeadMarks = []struct{ mark, reason string }{
+	{"HSA_STATUS_ERROR_MEMORY_FAULT", "GPU memory fault"},
+	{"Memory access fault by GPU", "GPU memory fault"},
+	{"EngineCore encountered a fatal error", "the engine core hit a fatal error"},
+	{"EngineCore encountered an issue", "the engine core died"},
+	{"EngineDeadError", "the engine core died"},
+}
+
+// engineDeadLineMax caps how much of the line goes into the reason. The
+// line is quoted so the operator can find it in the log, not reproduced.
+const engineDeadLineMax = 200
+
+// EngineDead reports whether the line says the engine core has died, and
+// gives a reason fit for the status. vLLM's API server outlives its engine
+// and answers every request with a 500 afterwards, so this is often the
+// only sign of it.
+func EngineDead(line string) (string, bool) {
+	for _, d := range engineDeadMarks {
+		if !strings.Contains(line, d.mark) {
+			continue
+		}
+		quoted := strings.TrimSpace(line)
+		if len(quoted) > engineDeadLineMax {
+			quoted = quoted[:engineDeadLineMax] + "..."
+		}
+		return d.reason + ": " + quoted, true
+	}
+	return "", false
+}
+
 // Scan matches one log line, returning nil when it says nothing useful --
 // which is almost every line, so that path is kept cheap: one lowercase copy
 // and a substring test per rule before any expression is run.

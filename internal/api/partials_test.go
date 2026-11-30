@@ -85,6 +85,17 @@ func TestGoldenPartials(t *testing.T) {
 			}},
 		},
 		{
+			// The engine core died under a running server: the process and
+			// its port are still up, and every request fails.
+			name:    "service_status_engine_died",
+			partial: "service_status",
+			data: serviceStatusView{Status: process.Status{
+				State: process.StateFailed, ModelID: "unsloth/Qwen3.8-27B-FP8", PID: 4242, Uptime: "3h2m1s",
+				Error:  "GPU memory fault: :0:rocdevice.cpp :3020: Callback: Queue aborting with error : HSA_STATUS_ERROR_MEMORY_FAULT",
+				Notice: "The engine core died after it started. The API server is still up, but every request to it fails. See the log; Stop or Restart clears it.",
+			}, Settled: true},
+		},
+		{
 			name:    "hf_results",
 			partial: "hf_results",
 			data: struct {

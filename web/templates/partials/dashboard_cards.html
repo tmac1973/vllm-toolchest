@@ -39,6 +39,7 @@
 {{- else if eq . "starting"}}<mark>Starting...</mark>
 {{- else if eq . "stopping"}}<mark>Stopping...</mark>
 {{- else if eq . "error"}}<del>Error</del>
+{{- else if eq . "failed"}}<del>Engine died</del>
 {{- else}}Stopped
 {{- end}}
 {{- end}}
